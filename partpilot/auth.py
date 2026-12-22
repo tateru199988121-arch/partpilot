@@ -9,9 +9,9 @@ import os
 from pathlib import Path
 import secrets
 import tempfile
-import threading
 
-_LOCK = threading.RLock()
+from .state_lock import file_lock
+
 ITERATIONS = 200000
 
 
@@ -66,12 +66,8 @@ class UserStore:
             raise ValueError("帳號與密碼不可空白")
         if role not in {"supply_chain", "product_line", "plant_control", "component", "admin"}:
             raise ValueError("角色代碼無效")
-        salt = secrets.token_bytes(16)
-        record = dict(role=role, product_line=product_line, plant=plant,
-                      commodity_group=commodity_group, salt=salt.hex(),
-                      hash=hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS).hex(),
-                      iterations=ITERATIONS)
-        with _LOCK:
+        record = _user_record(password, role, product_line, plant, commodity_group)
+        with file_lock(self.path):
             users = self._read()
             if username in users:
                 raise ValueError("帳號已存在")
@@ -93,14 +89,23 @@ class UserStore:
                 ("role", "product_line", "plant", "commodity_group")}}
 
 
+def _user_record(password, role, product_line, plant, commodity_group):
+    salt = secrets.token_bytes(16)
+    return dict(role=role, product_line=product_line, plant=plant, commodity_group=commodity_group,
+                salt=salt.hex(),
+                hash=hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS).hex(),
+                iterations=ITERATIONS)
+
+
 def init_users(path: str, password: str) -> int:
     """以同一個初始密碼（來自環境變數 PARTPILOT_INIT_PASSWORD）建立 DEFAULT_ACCOUNTS，回傳建立數。password 空 → ValueError。"""
     if not password:
         raise ValueError("請設定 PARTPILOT_INIT_PASSWORD，初始密碼不可空白")
     store = UserStore(path)
-    with _LOCK:
+    with file_lock(store.path):
         if store._read():
             raise ValueError("帳號檔已有帳號，不可重新初始化")
-        for username, role, line, plant, group in DEFAULT_ACCOUNTS:
-            store.create_user(username, password, role, line, plant, group)
+        records = {username: _user_record(password, role, line, plant, group)
+                   for username, role, line, plant, group in DEFAULT_ACCOUNTS}
+        _write_private_json(store.path, records)
     return len(DEFAULT_ACCOUNTS)

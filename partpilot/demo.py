@@ -26,7 +26,7 @@ class DemoLLM:
         return LLMResponse([{"type": "tool_use", "id": "demo_" + name, "name": name, "input": args}],
                            {}, "demo", "tool_use")
 
-    def create(self, system, messages, tools, max_tokens=2000, model=None):
+    def create(self, system, messages, tools, max_tokens=2000, model=None, tool_choice=None):
         question = next(m["content"] for m in reversed(messages)
                         if m["role"] == "user" and isinstance(m["content"], str))
         question = unicodedata.normalize("NFKC", question).upper()
@@ -38,7 +38,7 @@ class DemoLLM:
             except ValueError:
                 return self._text("工具結果過長或格式無效，請縮小查詢範圍。")
             name = messages[-2]["content"][0]["name"]
-            if name == "where_used" and "替代料" in question and not result.get("error"):
+            if not tool_choice and name == "where_used" and "替代料" in question and not result.get("error"):
                 parents = [row["Parent"] for row in result.get("direct_parents", [])]
                 parent = next((p for p in parts[1:] if p in parents), next(iter(parents), None))
                 if parent is None:

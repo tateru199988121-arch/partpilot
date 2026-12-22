@@ -1,7 +1,50 @@
 """CLI、網頁與離線回答共用的摘要；只使用已授權的工具結果。"""
 import json
+from decimal import Decimal
+import re
+import unicodedata
 
 from .engine import ALT_RULES
+
+_CLAIM = re.compile(
+    r"(?:FG[DA]\d{3}-\d{2}|SA\d{6}|[A-Z]{3}-\d{6}|PLANT-[A-Z]|PO\d+|\d{4}-\d{2}-\d{2})"
+    r"|(?<![A-Z0-9])[+-]?\d+(?:,\d{3})*(?:\.\d+)?"
+)
+_NUMBER = re.compile(r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?")
+_FREE_TEXT = {"remark", "note", "notes", "partdesc", "description", "message"}
+
+
+def _claims(text):
+    tokens = _CLAIM.findall(unicodedata.normalize("NFKC", text).upper())
+    return {Decimal(token.replace(",", "")) if _NUMBER.fullmatch(token) else token for token in tokens}
+
+
+def _evidence(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key.lower() not in _FREE_TEXT:
+                yield from _claims(key)
+                yield from _evidence(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _evidence(item)
+    elif type(value) in {int, float}:
+        yield Decimal(str(value))
+    elif isinstance(value, str):
+        yield from _claims(value)
+
+
+def grounded_answer(answer, raw_results, *, force_fallback=False):
+    """Keep factual tokens traceable to authorized structured results."""
+    successful = [row for row in raw_results if not row["result"].get("error")]
+    matching = _claims(answer).issubset({token for row in successful for token in _evidence(row["result"])})
+    if matching and not force_fallback and (successful or not raw_results):
+        return answer
+    rows = successful or raw_results
+    if rows:
+        last = rows[-1]
+        return summarize(last["tool"], last["result"], "請查看已授權的原始工具結果。")
+    return answer if force_fallback and matching else "目前缺少可驗證的工具結果，請縮小範圍後再試。"
 
 
 def _reason(text):

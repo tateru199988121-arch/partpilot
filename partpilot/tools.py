@@ -150,7 +150,9 @@ class ToolExecutor:
             for key in ("part_nos", "only_parts"):
                 for part in params.get(key, []):
                     self.policy.check_part(part)
-            if name in {"get_inventory", "get_inbound", "shortage"}:
+            needs_plant = name in {"get_inventory", "get_inbound", "shortage"} or (
+                name == "impact_analysis" and (params.get("plant") or self.user.get("role") == "plant_control"))
+            if needs_plant:
                 self.policy.check_plant(params["plant"])
             if name == "price_stats" and self.user.get("role") not in {"supply_chain", "component"}:
                 raise PermissionDenied("依權限規則不可查看單價統計。")
@@ -159,6 +161,8 @@ class ToolExecutor:
             return response
         except PermissionDenied as exc:
             result = "permission_denied"
+            if self.audit is not None and name == "impact_analysis":
+                self.audit.log(self.user, "denied", {"action": "tool", "name": name})
             return {"error": result, "message": str(exc)}
         except ValueError as exc:
             result = "bad_request"

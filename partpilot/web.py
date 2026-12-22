@@ -3,11 +3,18 @@ from html import escape
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
+import math
+import os
 import secrets
 import threading
 import time
-import traceback
 from urllib.parse import parse_qs, urlsplit
+
+LOG = logging.getLogger(__name__)
+LOGIN_WINDOW = 300
+LOGIN_ATTEMPTS = 5
+LOGIN_TRACKED_PAIRS = 4096
 
 
 def _e(value):
@@ -30,18 +37,22 @@ async function post(path, data) {
 """
 
 
-def _page(title, body, user=None, script=""):
+def _page(title, body, user=None, script="", csrf=""):
     nav = ""
     if user:
         links = '<a href="/admin">管理</a>' if user["role"] == "admin" else '<a href="/">問答</a>'
         if user["role"] == "component":
             links += ' <a href="/review">待確認資料</a>'
-        nav = '<nav>' + _e(user["username"]) + '（' + _e(user["role"]) + '） ' + links + ' <a href="/logout">登出</a></nav>'
+        nav = ('<nav>' + _e(user["username"]) + '（' + _e(user["role"]) + '） ' + links
+               + ' <form method="post" action="/logout" class="logout">'
+               + '<input type="hidden" name="csrf" value="' + _e(csrf) + '">'
+               + '<button>登出</button></form></nav>')
     return ('<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>' + _e(title) + '</title><style>'
             'body{font:16px system-ui,sans-serif;max-width:1200px;margin:32px auto;padding:0 20px;color:#172b40}'
             'nav{padding:12px;background:#eef3f8}a{margin:0 8px}button,input,select,textarea{font:inherit;padding:8px;margin:4px}'
+            '.logout{display:inline}.logout button{color:#0000ee;text-decoration:underline;background:none;border:0;padding:0;margin:0 8px}'
             'textarea{width:95%;min-height:90px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f7fa;padding:16px}'
             'table{border-collapse:collapse;width:100%;margin:16px 0}th,td{border:1px solid #ccd6df;padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}'
             '.error{color:#ac2430}button{cursor:pointer}button:disabled{cursor:default}small{display:block}</style>'
@@ -58,10 +69,29 @@ class Server(ThreadingHTTPServer):
         self.service = service
         self.sessions = {}
         self.session_lock = threading.RLock()
+        self.login_attempts = {}
+        self.login_lock = threading.Lock()
         super().__init__(address, Handler)
+
+    def reserve_login(self, key):
+        with self.login_lock:
+            now = time.monotonic()
+            for expired in [pair for pair, (until, _) in self.login_attempts.items() if until <= now]:
+                del self.login_attempts[expired]
+            if key not in self.login_attempts and len(self.login_attempts) >= LOGIN_TRACKED_PAIRS:
+                return LOGIN_WINDOW
+            until, count = self.login_attempts.get(key, (now + LOGIN_WINDOW, 0))
+            if count >= LOGIN_ATTEMPTS:
+                return math.ceil(until - now)
+            self.login_attempts[key] = (until, count + 1)
+            return 0
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        LOG.info(json.dumps({"event": "http_request", "request_id": getattr(self, "request_id", None),
+                             "method": self.command, "status": int(code) if code != "-" else None}))
+
     def _reply(self, status, content, content_type="application/json; charset=utf-8", headers=None):
         data = content.encode("utf-8")
         self.send_response(status)
@@ -70,6 +100,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Request-ID", self.request_id)
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -78,8 +109,21 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status, value):
         self._reply(status, json.dumps(value, ensure_ascii=False))
 
-    def _html(self, content):
-        self._reply(200, content, "text/html; charset=utf-8")
+    def _html(self, content, status=200, headers=None):
+        self._reply(status, content, "text/html; charset=utf-8", headers)
+
+    def _login_form(self, status=200, error="", headers=None):
+        notice = '<p class="error" role="alert">' + _e(error) + '</p>' if error else ""
+        self._html(_page("PartPilot 登入", notice + '<form method="post" action="/login">'
+                         '<label>帳號 <input name="username" autocomplete="username" required></label><br>'
+                         '<label>密碼 <input name="password" type="password" autocomplete="current-password" required></label>'
+                         '<button>登入</button></form>'), status, headers)
+
+    @staticmethod
+    def _session_cookie(token, max_age):
+        secure = os.getenv("PARTPILOT_SECURE_COOKIE", "").lower() in {"1", "true", "yes"}
+        return f"partpilot_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}" + (
+            "; Secure" if secure else "")
 
     def _redirect(self, destination, cookie=None):
         headers = {"Location": destination}
@@ -92,25 +136,30 @@ class Handler(BaseHTTPRequestHandler):
         cookie.load(self.headers.get("Cookie", ""))
         return cookie["partpilot_session"].value if "partpilot_session" in cookie else None
 
-    def _user(self):
+    def _session(self):
         token = self._token()
         with self.server.session_lock:
             now = time.monotonic()
             for key in [key for key, row in self.server.sessions.items() if row[1] < now]:
                 del self.server.sessions[key]
-            session = self.server.sessions.get(token)
-            return session[0] if session else None
+            return self.server.sessions.get(token)
 
     def _body(self, form=False):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0 or length > 65536:
             raise ValueError("請求內容大小無效（上限 65536 bytes）")
-        body = self.rfile.read(length).decode("utf-8")
+        try:
+            body = self.rfile.read(length).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("請求內容須為 UTF-8") from None
         if form:
             return {key: values[0] for key, values in parse_qs(body).items()}
         if self.headers.get_content_type() != "application/json":
             raise ValueError("請使用 application/json")
-        result = json.loads(body)
+        try:
+            result = json.loads(body)
+        except (json.JSONDecodeError, RecursionError):
+            raise ValueError("JSON 格式無效") from None
         if not isinstance(result, dict):
             raise ValueError("請求必須為 JSON 物件")
         return result
@@ -125,38 +174,60 @@ class Handler(BaseHTTPRequestHandler):
         self._handle(True)
 
     def _handle(self, post):
+        self.request_id = secrets.token_hex(16)
         try:
             path = urlsplit(self.path).path
             svc = self.server.service
+            if not post and path == "/health":
+                self._json(200, {"status": "ok"})
+                return
             if post:
                 origin = self.headers.get("Origin")
                 if origin and urlsplit(origin).netloc != self.headers.get("Host"):
                     raise PermissionError("不接受外部來源的操作")
             if path == "/login":
                 if not post:
-                    self._html(_page("PartPilot 登入", '<form method="post" action="/login">'
-                        '<label>帳號 <input name="username" autocomplete="username" required></label><br>'
-                        '<label>密碼 <input name="password" type="password" autocomplete="current-password" required></label>'
-                        '<button>登入</button></form>'))
+                    self._login_form()
                 else:
-                    data = self._body(form=True)
-                    user = svc.login(data.get("username", ""), data.get("password", ""))
+                    try:
+                        data = self._body(form=True)
+                    except ValueError as exc:
+                        self._login_form(400, str(exc))
+                        return
+                    username = data.get("username", "")
+                    key = (self.client_address[0], username.casefold()[:256])
+                    retry = self.server.reserve_login(key)
+                    if retry:
+                        self._login_form(429, "登入嘗試次數過多，請稍後再試。", {"Retry-After": str(retry)})
+                        return
+                    user = svc.login(username, data.get("password", ""))
                     if user is None:
-                        raise PermissionError("登入失敗：帳號或密碼錯誤")
+                        self._login_form(403, "登入失敗：帳號或密碼錯誤")
+                        return
+                    with self.server.login_lock:
+                        self.server.login_attempts.pop(key, None)
                     token = secrets.token_urlsafe(32)
                     with self.server.session_lock:
-                        self.server.sessions[token] = (user, time.monotonic() + 12 * 3600)
+                        self.server.sessions[token] = (user, time.monotonic() + 43200, secrets.token_urlsafe(32))
                     self._redirect("/admin" if user["role"] == "admin" else "/",
-                                   "partpilot_session=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200")
+                                   self._session_cookie(token, 43200))
                 return
-            user = self._user()
-            if not user:
+            if path == "/logout" and not post:
+                self._reply(405, json.dumps({"error": "請使用 POST 登出"}, ensure_ascii=False),
+                            headers={"Allow": "POST"})
+                return
+            session = self._session()
+            if not session:
                 self._redirect("/login")
                 return
+            user, _, csrf = session
             if path == "/logout":
+                token = self._body(form=True).get("csrf", "")
+                if not secrets.compare_digest(token.encode("utf-8"), csrf.encode("ascii")):
+                    raise PermissionError("登出驗證失敗，請重新整理頁面再試。")
                 with self.server.session_lock:
                     self.server.sessions.pop(self._token(), None)
-                self._redirect("/login", "partpilot_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+                self._redirect("/login", self._session_cookie("", 0))
             elif not post and path == "/":
                 self._guard(user, {"supply_chain", "product_line", "plant_control", "component"}, "ask")
                 self._html(_page("物料問答", '<p>內部系統，不提供外寄服務。資料基準日：2026-11-06。</p>'
@@ -173,21 +244,21 @@ const details=document.createElement('details');const label=document.createEleme
 const usage=document.createElement('small');usage.textContent='本題 tokens：'+JSON.stringify(r.usage)+'；工具次數：'+r.tool_calls;
 box.append(question,answer,details,usage);document.getElementById('history').append(box);q.value='';}
 catch(err){document.getElementById('error').textContent=err.message;}finally{send.disabled=false;}};
-"""))
+""", csrf=csrf))
             elif not post and path == "/review":
                 self._guard(user, {"component"}, "review")
                 rows = []
                 for item in svc.review_items(user):
                     rid = _e(item["ReviewID"])
-                    options = item.get("Options", [])
-                    options = ''.join('<option value="' + str(i) + '">' + _e(str(i) + ': ' + json.dumps(option, ensure_ascii=False)[:500]) + '</option>' for i, option in enumerate(options))
-                    action = '<select class="choice"><option value="">選擇候選索引</option>' + options + '</select>' if item.get("Kind", "").endswith("conflict") else ''
+                    raw_options = item.get("Options", [])
+                    options_html = ''.join('<option value="' + str(i) + '">' + _e(str(i) + ': ' + json.dumps(option, ensure_ascii=False)[:500]) + '</option>' for i, option in enumerate(raw_options))
+                    action = '<select class="choice"><option value="">選擇候選索引</option>' + options_html + '</select>' if item.get("Kind", "").endswith("conflict") else ''
                     if item.get("can_approve"):
                         action += '<button type="button" data-decision="approve">核准</button><button type="button" data-decision="reject">駁回</button>'
                     else:
                         action = _e(item.get("approval_note", "不可核准"))
                     cells = [item["ReviewID"], item["Kind"], item["Key"], item["Reason"],
-                             '\n'.join(str(i) + ': ' + json.dumps(c, ensure_ascii=False)[:800] for i, c in enumerate(options))]
+                             '\n'.join(str(i) + ': ' + json.dumps(c, ensure_ascii=False)[:800] for i, c in enumerate(raw_options))]
                     rows.append('<tr data-id="' + rid + '">' + ''.join('<td>' + _e(c) + '</td>' for c in cells) + '<td>' + action + '</td></tr>')
                 table = '<table><tr>' + ''.join('<th>' + h + '</th>' for h in ["ReviewID", "Kind", "Key", "Reason", "Options 摘要（索引從 0 開始）", "決定"]) + '</tr>' + ''.join(rows) + '</table>'
                 records = svc.own_approvals(user)
@@ -199,7 +270,7 @@ document.querySelectorAll('button[data-decision]').forEach(b=>b.onclick=async()=
 row.querySelectorAll('button').forEach(x=>x.disabled=true);
 try{await post('/api/review',{review_id:row.dataset.id,decision:b.dataset.decision,choice:select&&select.value!==''?Number(select.value):null});location.reload();}
 catch(err){document.getElementById('error').textContent=err.message;row.querySelectorAll('button').forEach(x=>x.disabled=false);}});
-"""))
+""", csrf=csrf))
             elif not post and path == "/admin":
                 self._guard(user, {"admin"}, "admin")
                 audit = svc.audit_view(user)
@@ -211,7 +282,7 @@ catch(err){document.getElementById('error').textContent=err.message;row.querySel
 document.getElementById('clean').onclick=async()=>{const b=document.getElementById('clean');b.disabled=true;
 try{const r=await post('/api/clean',{});document.getElementById('status').textContent=JSON.stringify(r,null,2);}
 catch(err){document.getElementById('status').textContent=err.message;}finally{b.disabled=false;}};
-"""))
+""", csrf=csrf))
             elif post and path == "/api/ask":
                 self._guard(user, {"supply_chain", "product_line", "plant_control", "component"}, "ask")
                 data = self._body()
@@ -227,12 +298,18 @@ catch(err){document.getElementById('status').textContent=err.message;}finally{b.
             else:
                 self._json(404, {"error": "找不到此頁面或操作"})
         except Exception as exc:
-            traceback.print_exc()
-            message = str(exc) if isinstance(exc, (ValueError, PermissionError)) else "操作失敗，請洽系統管理員查看錯誤紀錄"
-            self._json(403 if isinstance(exc, PermissionError) else 400, {"error": message})
+            if isinstance(exc, PermissionError) and exc.errno is None:
+                self._json(403, {"error": str(exc)})
+            elif isinstance(exc, ValueError) and not isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+                self._json(400, {"error": str(exc)})
+            else:
+                LOG.error(json.dumps({"event": "http_error", "request_id": self.request_id,
+                                      "error_type": type(exc).__name__}))
+                self._json(500, {"error": "操作失敗，請洽系統管理員查看錯誤紀錄"})
 
 
 def serve(service, host="127.0.0.1", port=18765):
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     with Server((host, port), service) as server:
-        print("PartPilot 網頁：http://{}:{}".format(host, port), flush=True)
+        LOG.info(json.dumps({"event": "http_listening", "url": f"http://{host}:{port}"}))
         server.serve_forever()

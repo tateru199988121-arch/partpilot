@@ -2,29 +2,51 @@
 from __future__ import annotations
 import datetime as dt
 import json
+import math
 import os
 from pathlib import Path
-import threading
 
-_LOCK = threading.RLock()
+from .state_lock import file_lock
+
 TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+AUDIT_MAX_LIMIT = 1000
 
 
 def _append(path, record):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK:
+    with file_lock(path):
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def _read(path):
-    with _LOCK:
-        if not Path(path).exists():
-            return []
-        with open(path, encoding="utf-8") as stream:
-            return [json.loads(line) for line in stream if line.strip()]
+def _reverse_lines(stream):
+    position = stream.seek(0, os.SEEK_END)
+    remainder = b""
+    while position:
+        size = min(position, 65536)
+        position -= size
+        stream.seek(position)
+        remainder, *lines = (stream.read(size) + remainder).split(b"\n")
+        yield from reversed(lines)
+    if remainder:
+        yield remainder
+
+
+def _read(path, *, reverse=False):
+    path = Path(path)
+    with file_lock(path, shared=True):
+        if not path.exists():
+            return
+        with path.open("rb") as stream:
+            for line in _reverse_lines(stream) if reverse else stream:
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(row, dict):
+                    yield row
 
 
 def _now():
@@ -46,7 +68,19 @@ class Audit:
             self.log(requester, "denied", {"action": "audit_view"})
             raise PermissionError("依權限規則，只有 admin 系統管理員可查看稽核紀錄")
         self.log(requester, "audit_view", {"limit": limit})
-        return _read(self.path)[-limit:] if limit > 0 else []
+        limit = min(limit, AUDIT_MAX_LIMIT)
+        rows = []
+        if limit > 0:
+            records = _read(self.path, reverse=True)
+            try:
+                for row in records:
+                    if isinstance(row.get("event"), str):
+                        rows.append(row)
+                        if len(rows) == limit:
+                            break
+            finally:
+                records.close()
+        return rows[::-1]
 
 
 PRICES_PER_MTOK = {  # USD / 百萬 tokens（估計值，可用環境變數 PARTPILOT_PRICE_<MODEL>=in,out 覆寫）
@@ -89,7 +123,13 @@ class UsageLog:
         result = empty()
         result["by_model"] = {}
         for row in _read(self.path):
-            subtotal = result["by_model"].setdefault(row["model"], empty())
+            model = row.get("model")
+            values = [row.get(key, 0) for key in (*TOKEN_KEYS, "cost_usd")]
+            if not isinstance(model, str) or any(type(value) not in {int, float}
+                                                 or (type(value) is float and not math.isfinite(value))
+                                                 for value in values):
+                continue
+            subtotal = result["by_model"].setdefault(model, empty())
             for target in (result, subtotal):
                 target["calls"] += 1
                 for key in (*TOKEN_KEYS, "cost_usd"):
@@ -102,6 +142,8 @@ _SAFE_DETAIL = ("name", "result", "action", "tool_calls", "tokens", "conv_id", "
 
 def sanitize(row: dict) -> dict:
     """給 admin 看的稽核紀錄：只留事件類型、時間、帳號、結果等白名單欄位，不含提問原文與工具參數（可能含料號）。"""
-    detail = row.get("detail") or {}
+    detail = row.get("detail")
+    if not isinstance(detail, dict):
+        detail = {}
     return {"ts": row.get("ts"), "username": row.get("username"), "role": row.get("role"), "event": row.get("event"),
             "detail": {k: detail[k] for k in _SAFE_DETAIL if k in detail}}

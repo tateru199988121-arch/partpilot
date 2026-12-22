@@ -164,3 +164,16 @@ def test_clean_excluded_split_from_query_excluded():
     r = ToolExecutor(U["supply_chain"], eng)("get_inventory", {"part_no": "CAP-000001", "plant": "PLANT-C"})
     assert r["excluded"] == {"qc_not_pass": 1}
     assert r["cleaning_excluded_global"]["inventory"] == 581 and "說明" in r["cleaning_excluded_global"]
+
+
+def test_impact_analysis_explicit_cross_plant_is_denied_and_audited(tmp_path):
+    """An explicit plant outside the caller scope must be denied before querying supply."""
+    from partpilot.audit import Audit
+
+    audit = Audit(str(tmp_path / "audit.jsonl"))
+    executor = ToolExecutor(U["PLANT_C"], FakeEngine(), audit)
+    response = executor("impact_analysis", {"part_no": "CAP-000001", "plant": "PLANT-D"})
+    assert response.get("error") == "permission_denied" and "supply_by_plant" not in response
+    rows = audit.read(U["admin"])
+    assert any(row["event"] == "denied" and row["detail"]["name"] == "impact_analysis" for row in rows)
+    assert any(row["event"] == "tool" and row["detail"]["result"] == "permission_denied" for row in rows)
