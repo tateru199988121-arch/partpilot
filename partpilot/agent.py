@@ -144,6 +144,7 @@ class Agent:
         totals["cost_usd"] = 0.0
         tool_calls, steps = 0, 0
         raw_results = []
+        tool_args = []
         demo_results = []
         demo_budget = HISTORY_CHARS
         if self.audit:
@@ -191,6 +192,7 @@ class Agent:
                     tool_calls += 1
                     result = self.executor(block["name"], block["input"])
                     raw_results.append({"tool": block["name"], "result": result})
+                    tool_args.append(block["input"])
                     content = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
                     oversized = len(content) > TOOL_RESULT_CHARS
                     if oversized:
@@ -216,7 +218,7 @@ class Agent:
             model_failed = True
             answer = "LLM 服務暫時發生錯誤：" + str(exc) + "；請稍後再試。"
         if isinstance(self.llm, AnthropicClient):
-            answer = grounded_answer(answer, raw_results, force_fallback=model_failed, context=question)
+            answer = grounded_answer(answer, raw_results, force_fallback=model_failed, args=tool_args)
         last = raw_results[-1] if raw_results else {"tool": "", "result": {}}
         summary = summary_text(answer, summarize(last["tool"], last["result"]))
         history.extend([{"role": "user", "content": question}, {"role": "assistant", "content": summary}])

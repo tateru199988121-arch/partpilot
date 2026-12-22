@@ -16,8 +16,8 @@ files = ["partpilot"]
 check_untyped_defs = true
 warn_unused_ignores = true
 
-# 這兩個模組以大量動態 dict 為主、型別推論錯誤集中（clean 45、engine 19）。
-# 逐檔暫不檢查，其餘 partpilot/ 模組全部檢查；理由與後續見 docs/審查/partpilot-不做.md（PP-14）。
+# clean.py 以大量動態 dict 為主、型別推論錯誤集中（45 個），逐檔暫不檢查；其餘 partpilot/ 模組全部檢查。
+# 錯誤數上限由 tests/test_fix06b.py 鎖定，只准下降；理由見 docs/審查/partpilot-不做.md（PP-14）。
 [[tool.mypy.overrides]]
-module = ["partpilot.clean", "partpilot.engine"]
+module = ["partpilot.clean"]
 ignore_errors = true

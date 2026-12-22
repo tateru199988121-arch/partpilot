@@ -1,4 +1,5 @@
 """task-06-fix 複審退回項目的回歸測試（先紅後綠）。"""
+import json
 import secrets
 import shutil
 
@@ -22,6 +23,10 @@ INVENTORY = {"tool": "get_inventory",
     "截至 2026年11月6日，CAP-000101 在 PLANT-A 可用 140 PCS。",
     "截至基準日 2026-11-06，CAP-000101 在 PLANT-A 可用 140 PCS。",
     "① CAP-000101 可用 140 PCS\n② 共 2 批",
+    "１．CAP-000101 可用 140 PCS\n２．共 2 批",
+    "**1.** CAP-000101 可用 140 PCS\n**2.** 共 2 批",
+    "### 1. CAP-000101 可用 140 PCS\n### 2. 共 2 批",
+    "- 1. CAP-000101 可用 140 PCS",
 ])
 def test_well_formed_answers_are_kept(answer):
     """依需求：正常格式（編號清單、基準日 2026-11-06、小計數詞）不是事實主張，不得被誤判而換成摘要。"""
@@ -127,10 +132,105 @@ def test_adr_exists_with_required_sections():
 
 
 def test_static_checks_cover_whole_package_with_narrow_overrides():
-    """型別檢查範圍是整個 partpilot/，只有已記錄的兩個模組逐檔豁免；ruff 至少開 E、F。"""
+    """型別檢查範圍是整個 partpilot/，只有已記錄的 clean 模組逐檔豁免；ruff 至少開 E、F。"""
     import tomllib
     config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert config["tool"]["mypy"]["files"] == ["partpilot"]
     exempt = {m for o in config["tool"]["mypy"]["overrides"] for m in o["module"]}
-    assert exempt == {"partpilot.clean", "partpilot.engine"}
+    assert exempt == {"partpilot.clean"}
     assert {"E", "F"} <= set(config["tool"]["ruff"]["lint"]["select"])
+
+
+IMPACT = {"tool": "impact_analysis",
+          "result": {"part": "MOS-000101", "prod_date": "2026-11-06", "finished_goods": ["FGD101-01"],
+                     "supply_by_plant": {"PLANT-A": {"available": 203, "inbound_by_date": 0, "pos_in_time": [],
+                                                     "late_pos": [{"PONo": "PO00000041", "ETA": "2026-11-10"}]}},
+                     "new_order_eta": "2027-02-26", "new_order_usable_from": "2027-03-02"}}
+IMPACT_ARGS = {"part_no": "MOS-000101", "new_lead_weeks": 16, "prod_date": "2026-11-06", "plant": "PLANT-A"}
+
+
+@pytest.mark.parametrize("answer", [
+    "預計 2月26日 到貨，3月2日 起可投入生產",
+    "以 2026 年 11 月 6 日下單，交期 16 週，預計 2027-02-26 到貨，FGD101-01 受影響。",
+    "以 2026年11月6日下單，交期 16 週，2027年2月26日到貨，2027 年 3 月 2 日起可投入生產。",
+])
+def test_impact_analysis_answers_are_kept(answer):
+    """B1：題目原文「2026 年 11 月 6 日」有空格；無年份日期取結果中同月日的完整日期（2027）；
+    new_lead_weeks=16 是工具輸入參數，算依據。"""
+    assert grounded_answer(answer, [IMPACT], args=[IMPACT_ARGS]) == answer
+
+
+@pytest.mark.parametrize("answer", [
+    "預計 2月27日 到貨",
+    "預計 2026年2月26日 到貨",
+    "交期 20 週，預計 2027-02-26 到貨",
+    "預計 2027-05-05 到貨",
+])
+def test_impact_analysis_hallucinations_blocked(answer):
+    out = grounded_answer(answer, [IMPACT], args=[IMPACT_ARGS])
+    assert out != answer and "2027-02-26" in out
+
+
+def test_impact_fallback_summary_has_content_and_scores_correct():
+    """B1(4)：退回摘要要有實際內容，用 eval 的 score_case 評分不再 missing。"""
+    from scripts.eval import score_case
+    cases = json.loads((ROOT / "eval/eval_real_set.json").read_text(encoding="utf-8"))["cases"]
+    case = next(c for c in cases if c["id"] == "impact_lead_time")
+    out = grounded_answer("預計 2027-05-05 到貨", [IMPACT], args=[IMPACT_ARGS])
+    row = score_case(case, out)
+    assert row["missing"] == [] and row["correct"], out
+
+
+@pytest.mark.parametrize("name,result,needle", [
+    ("bom_children", {"parent": "SA100101", "children": [{"Child": "CAP-000101", "QtyPer": 2.0, "RefDes": "C1"}]}, "CAP-000101"),
+    ("get_part", {"PartNo": "MOS-000101", "PartDesc": "Sample RM 057", "UoM": "PCS", "Lifecycle": "Active"}, "MOS-000101"),
+    ("price_stats", {"count": 20, "average": 3.7955, "min": 0.23, "max": 7.28}, "3.7955"),
+    ("supplier_stats", {"supplier_count": 5, "part_count": 5}, "5"),
+])
+def test_summarize_has_branch_for_remaining_tools(name, result, needle):
+    from partpilot.answers import summarize
+    out = summarize(name, result)
+    assert needle in out and "詳細資料請查看原始 JSON" not in out.splitlines()[0]
+    assert 2 <= len(out.splitlines()) <= 5
+
+
+def test_question_dates_are_not_general_evidence():
+    """S1：問題裡的日期不是任何欄位的通用依據；ETA 是 2026-11-20 時說 2026-12-01 到貨必須被擋，
+    但把 2026-12-01 當成查詢／生產日（工具輸入參數）可保留。"""
+    row = {"tool": "get_inbound", "result": {"part": "CAP-000101", "qty": 90, "pos": [{"PONo": "PO1", "ETA": "2026-11-20"}]}}
+    args = [{"part_no": "CAP-000101", "prod_date": "2026-12-01"}]
+    bad = "PO1 預計 2026-12-01 到貨，可用 90 PCS。"
+    assert grounded_answer(bad, [row], args=args) != bad
+    assert grounded_answer("PO1 預計 2026年12月1日 到貨", [row], args=args) != "PO1 預計 2026年12月1日 到貨"
+    ok = "生產日 2026-12-01 前可用 90 PCS，PO1 預計 2026-11-20 到貨。"
+    assert grounded_answer(ok, [row], args=args) == ok
+    assert grounded_answer("生產日 2026-12-01 前可用 90 PCS。", [row]) != "生產日 2026-12-01 前可用 90 PCS。"
+
+
+def test_engine_not_exempt_from_mypy_and_clean_error_cap():
+    """S4：engine 不再整檔豁免；clean 保留豁免但錯誤數只准下降（上限 45）。"""
+    import tempfile
+    import tomllib
+    from mypy import api
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    exempt = {m for o in config["tool"]["mypy"]["overrides"] for m in o["module"]}
+    assert exempt == {"partpilot.clean"}
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = tmp + "/m.toml"
+        open(cfg, "w").write('[tool.mypy]\npython_version = "3.12"\ncheck_untyped_defs = true\n')
+        out = api.run(["--config-file", cfg, "--cache-dir", tmp + "/c", str(ROOT / "partpilot/clean.py")])[0]
+    errors = [line for line in out.splitlines() if "partpilot/clean.py" in line and ": error:" in line]
+    assert len(errors) <= 45
+
+
+def test_adr_mentions_proxy_limit_and_readme_documents_limits():
+    adr = (ROOT / "docs/adr/0001-設計取捨.md").read_text(encoding="utf-8")
+    assert "反向代理" in adr and "X-Forwarded-For" in adr
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "每 5 分鐘 20 次" in readme and "PARTPILOT_PORT" in readme
+    assert "PARTPILOT_PORT" in (ROOT / "scripts/demo.sh").read_text(encoding="utf-8")
+
+
+def test_answers_module_has_no_dead_code():
+    text = (ROOT / "partpilot/answers.py").read_text(encoding="utf-8")
+    assert "_SMALL_COUNT" not in text and text.count("def _claims") == 1

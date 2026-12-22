@@ -110,7 +110,7 @@ export PARTPILOT_PASSWORD="$PARTPILOT_INIT_PASSWORD"
 .venv/bin/python -m partpilot audit --user sys_admin --limit 5
 ```
 
-也可在同一個終端執行 `bash scripts/demo.sh` 啟動網頁版，再到 <http://127.0.0.1:18765> 用 `plant_a` 和本次的示範密碼登入。按 `Ctrl+C` 停止服務。
+也可在同一個終端執行 `bash scripts/demo.sh` 啟動網頁版，再到 <http://127.0.0.1:18765> 用 `plant_a` 和本次的示範密碼登入。埠號預設 18765，可用環境變數 `PARTPILOT_PORT` 覆寫（例如 `PARTPILOT_PORT=18800 bash scripts/demo.sh`）。按 `Ctrl+C` 停止服務。
 
 **接真實 LLM**
 
@@ -127,7 +127,7 @@ Docker 以 UID/GID 10001 執行，並透過 `GET /health` 檢查 HTTP 服務。�
 .venv/bin/python -m pytest -q --cov=partpilot --cov-report=term-missing --cov-fail-under=75
 ```
 
-2026-12-22 實測 **129 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
+2026-12-22 實測 **149 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
 
 ### 重跑模型評測
 
@@ -183,6 +183,8 @@ LLM_MODE=real .venv/bin/python scripts/eval.py
 這個專案用多個 AI 工具協作完成：用 Claude Code 拆解需求和撰寫測試，由 Codex 實作，再做兩次獨立驗收。程式主要由 AI 產生，作者負責需求判斷、測試設計與驗證。
 
 ## 已知限制
+
+- 登入限流：同一 IP＋帳號每 5 分鐘 5 次、同一 IP 的所有帳號合計每 5 分鐘 20 次失敗即回 429；在反向代理／NAT 後面同一出口會共用計數（詳見 ADR）。
 
 - `data/sample/` 的範例資料是自產的假資料，不代表任何真實公司的料件、價格或供應商。
 - demo 模式不呼叫 LLM，只認得上面列的固定句型；口語問法、相對日期、交期影響分析都需要真實 LLM。
