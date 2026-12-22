@@ -72,11 +72,45 @@ docker compose up --build
 
 打開 `http://127.0.0.1:18765`。
 
-**本機 demo（不需 API key）**
+### 3 分鐘離線 demo
+
+1. 在 repo 根目錄建立虛擬環境並安裝依賴。已有符合 `requirements.txt` 的環境可直接使用。
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && bash scripts/demo.sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
 ```
+
+2. 用一個獨立的暫存目錄初始化範例資料與帳號。密碼只在本次終端的環境變數中設定，以下指令在同一個終端執行。
+
+```bash
+export LLM_MODE=demo
+demo_dir="$(mktemp -d)"
+export PARTPILOT_STATE_DIR="$demo_dir/state" PARTPILOT_CLEAN_DIR="$demo_dir/clean"
+export PARTPILOT_RAW_DIR=data/sample
+export PARTPILOT_INIT_PASSWORD="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(18))')"
+export PARTPILOT_PASSWORD="$PARTPILOT_INIT_PASSWORD"
+.venv/bin/python scripts/make_sample_data.py
+.venv/bin/python -m partpilot init-users
+.venv/bin/python -m partpilot clean --user sys_admin
+```
+
+3. 用工廠物控帳號先查自己的廠區，再用同一帳號查另一個廠區。
+
+```bash
+.venv/bin/python -m partpilot ask --user plant_a "PLANT-A CAP-000101 庫存"
+.venv/bin/python -m partpilot ask --user plant_a "PLANT-B CAP-000101 庫存"
+```
+
+第一筆顯示可用庫存 **140 PCS**，第二筆回傳 `permission_denied`。
+
+4. 改用系統管理員查看最近五筆稽核事件。被拒絕的工具呼叫會保留結果代碼，提問原文和工具參數會從畫面輸出移除。
+
+```bash
+.venv/bin/python -m partpilot audit --user sys_admin --limit 5
+```
+
+也可在同一個終端執行 `bash scripts/demo.sh` 啟動網頁版，再到 <http://127.0.0.1:18765> 用 `plant_a` 和本次的示範密碼登入。按 `Ctrl+C` 停止服務。
 
 **接真實 LLM**
 
@@ -88,6 +122,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && bash scrip
 .venv/bin/python -m pytest -q
 ```
 
+2026-12-22 實測 **72 項通過**。
+
 **命令列子指令**（`.venv/bin/python -m partpilot <子指令>`）
 
 | 子指令 | 用途 | 誰能用 |
@@ -98,6 +134,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && bash scrip
 | `review --user <帳號> [--approve ID \| --reject ID] [--choice N]` | 列出、核准或駁回待確認資料 | 零件工程師 |
 | `audit --user sys_admin` | 查看稽核與 token 用量彙總 | 系統管理員 |
 | `serve [--host] [--port]` | 啟動網頁，預設 `127.0.0.1:18765` | — |
+
+## 安全設計
+
+- **工具層 RBAC 與 `Policy.redact()`**。工具執行前檢查角色、料號與廠區，執行後遞迴移除範圍外資料列及角色無權查看的欄位，再把結果交回 Agent。[partpilot/tools.py:138–159](partpilot/tools.py#L138-L159)、[partpilot/authz.py:87–126](partpilot/authz.py#L87-L126)
+- **單價統計的最小樣本數**。`price_stats` 只計入有限數值，有效單價少於 4 筆時，筆數、平均、最低與最高都顯示「少於 4」。[partpilot/tools.py:332–338](partpilot/tools.py#L332-L338)
+- **PBKDF2 密碼雜湊**。每個帳號使用 16 位元組的隨機 salt，PBKDF2-HMAC-SHA256 執行 200,000 次迭代，登入時以 `hmac.compare_digest()` 比對。[partpilot/auth.py:15](partpilot/auth.py#L15)、[partpilot/auth.py:64–91](partpilot/auth.py#L64-L91)
+- **稽核查閱脫敏**。原始事件寫入本機 JSONL，建立檔案時權限為 `0600`。管理員透過 CLI 或網頁查看時，`sanitize()` 依白名單保留事件欄位，排除原始提問和工具參數。[partpilot/audit.py:13–19](partpilot/audit.py#L13-L19)、[partpilot/audit.py:38–49](partpilot/audit.py#L38-L49)、[partpilot/audit.py:100–107](partpilot/audit.py#L100-L107)、[partpilot/service.py:131–133](partpilot/service.py#L131-L133)
 
 ## 預設帳號與角色
 
