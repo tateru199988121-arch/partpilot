@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 from pathlib import Path
+from typing import Any
 import threading
 
 from .router import choose_model
@@ -79,6 +80,7 @@ class Service:
     def agent(self, user, model=None):
         self._require(user, {"supply_chain", "product_line", "plant_control", "component"}, "ask")
         engine = self.engine()
+        llm: Any
         if self.cfg.mode == "demo":
             llm = DemoLLM(user)
         elif self.cfg.mode == "fake":

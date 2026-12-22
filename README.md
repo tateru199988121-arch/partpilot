@@ -127,7 +127,7 @@ Docker 以 UID/GID 10001 執行，並透過 `GET /health` 檢查 HTTP 服務。�
 .venv/bin/python -m pytest -q --cov=partpilot --cov-report=term-missing --cov-fail-under=75
 ```
 
-2026-12-22 實測 **103 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
+2026-12-22 實測 **128 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
 
 ### 重跑模型評測
 
@@ -143,7 +143,7 @@ LLM_MODE=demo .venv/bin/python scripts/eval.py --models demo
 LLM_MODE=real .venv/bin/python scripts/eval.py
 ```
 
-離線規則評測更新 `eval/report.md`。真實模型結果寫入 `eval/report-real.md`，包含選定的口語查詢、交期影響、成組替代及廠區權限案例。
+離線規則評測預設寫入 `eval/out/`（已列入 `.gitignore`），不會覆寫已提交的 `eval/report.md`（含「真實模型驗證狀態」）；真實模型結果寫入 `eval/out/report-real.md`。要指定目錄用 `--out-dir`，刻意更新已提交報告才傳 `--out-dir eval` 並手動補回驗證狀態一節。報告包含選定的口語查詢、交期影響、成組替代及廠區權限案例。
 
 **命令列子指令**（`.venv/bin/python -m partpilot <子指令>`）
 
@@ -186,7 +186,8 @@ LLM_MODE=real .venv/bin/python scripts/eval.py
 
 - `data/sample/` 的範例資料是自產的假資料，不代表任何真實公司的料件、價格或供應商。
 - demo 模式不呼叫 LLM，只認得上面列的固定句型；口語問法、相對日期、交期影響分析都需要真實 LLM。
-- 正式使用需要設定 `LLM_MODE=real`、`LLM_API_KEY` 與 `LLM_MODEL`。模型輸出的數字與料號檢查只能驗證它們是否出現在授權結果中，無法驗證文字對應的欄位關係。
+- 正式使用需要設定 `LLM_MODE=real`、`LLM_API_KEY` 與 `LLM_MODEL`。模型輸出的數字與料號檢查只能驗證它們是否出現在授權結果中，無法驗證文字對應的欄位關係；基準日與問題中的日期、1～10 的小整數計數詞（批、筆、台…）不核對。
+- 登入限流、工作階段與檔案型狀態的取捨與限制見 [ADR 0001](docs/adr/0001-設計取捨.md)（單機記憶體、稽核檔為明文 JSONL、不防分散式噴灑）。
 
 ## 作者
 

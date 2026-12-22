@@ -2,10 +2,22 @@
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E", "F"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# 這兩個檔案必須先把專案根目錄放進 sys.path 才能 import partpilot。
+"scripts/eval.py" = ["E402"]
+"tests/conftest.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["partpilot/config.py", "partpilot/llm.py", "partpilot/router.py", "partpilot/state_lock.py"]
+files = ["partpilot"]
 check_untyped_defs = true
 warn_unused_ignores = true
+
+# 這兩個模組以大量動態 dict 為主、型別推論錯誤集中（clean 45、engine 19）。
+# 逐檔暫不檢查，其餘 partpilot/ 模組全部檢查；理由與後續見 docs/審查/partpilot-不做.md（PP-14）。
+[[tool.mypy.overrides]]
+module = ["partpilot.clean", "partpilot.engine"]
+ignore_errors = true

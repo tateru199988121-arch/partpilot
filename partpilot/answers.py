@@ -4,18 +4,33 @@ from decimal import Decimal
 import re
 import unicodedata
 
+from .clean import BASE_DATE
 from .engine import ALT_RULES
 
 _CLAIM = re.compile(
     r"(?:FG[DA]\d{3}-\d{2}|SA\d{6}|[A-Z]{3}-\d{6}|PLANT-[A-Z]|PO\d+|\d{4}-\d{2}-\d{2})"
     r"|(?<![A-Z0-9])[+-]?\d+(?:,\d{3})*(?:\.\d+)?"
 )
+_ZH_DATE = re.compile(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日")
+# 行首的編號清單序號（1. / 2、/ (3) / ①）不是事實主張。
+_ORDINAL = re.compile(r"^[ \t]*(?:[(（]\d{1,2}[)）]|\d{1,2}[.、)）](?!\d)|[①-⑳])[ \t]*", re.M)
+# 1～10 的小整數後接計數詞（批、筆、台…）視為敘述性計數：衍生值（如可支應幾台）無法逐一對回工具結果。
+# 大於 10、帶小數或千分位、以及帶單位（PCS、M）的數量與料號、日期仍逐一核對。
+_SMALL_COUNT = re.compile(r"(?<![\d.,A-Z-])(?:10|[1-9])(?![\d.,])\s*(?=[批筆種項個家組次張條顆件台人位])")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NUMBER = re.compile(r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?")
 _FREE_TEXT = {"remark", "note", "notes", "partdesc", "description", "message"}
 
 
+def _zh_date(match):
+    year, month, day = match.groups()
+    return f"{year or BASE_DATE[:4]}-{int(month):02}-{int(day):02}"
+
+
 def _claims(text):
-    tokens = _CLAIM.findall(unicodedata.normalize("NFKC", text).upper())
+    text = unicodedata.normalize("NFKC", _ORDINAL.sub("", text))
+    text = _SMALL_COUNT.sub("", _ZH_DATE.sub(_zh_date, text))
+    tokens = _CLAIM.findall(text.upper())
     return {Decimal(token.replace(",", "")) if _NUMBER.fullmatch(token) else token for token in tokens}
 
 
@@ -34,13 +49,22 @@ def _evidence(value):
         yield from _claims(value)
 
 
-def grounded_answer(answer, raw_results, *, force_fallback=False):
-    """Keep factual tokens traceable to authorized structured results."""
+def grounded_answer(answer, raw_results, *, force_fallback=False, context=""):
+    """Keep factual tokens traceable to authorized structured results.
+
+    基準日（system prompt 告知模型的 BASE_DATE）與 context（使用者問題）內出現的日期不是模型捏造的事實，可直接引用。
+    """
     successful = [row for row in raw_results if not row["result"].get("error")]
-    matching = _claims(answer).issubset({token for row in successful for token in _evidence(row["result"])})
+    evidence = {token for row in successful for token in _evidence(row["result"])}
+    evidence |= {BASE_DATE} | {token for token in _claims(context) if isinstance(token, str) and _DATE.fullmatch(token)}
+    matching = _claims(answer).issubset(evidence)
     if matching and not force_fallback and (successful or not raw_results):
         return answer
     rows = successful or raw_results
+    if len(rows) > 1:
+        # 多個工具：每個工具各取一行重點，不能只回最後一個而丟掉其他結果。
+        heads = [summarize(row["tool"], row["result"]).splitlines()[0] for row in rows]
+        return "\n".join(heads + ["請查看已授權的原始工具結果。"])
     if rows:
         last = rows[-1]
         return summarize(last["tool"], last["result"], "請查看已授權的原始工具結果。")

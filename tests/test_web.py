@@ -160,3 +160,34 @@ def test_health_public_without_data(web):
     """Container liveness is available without a session and only returns status."""
     status, _, body = request(web[0], "/health")
     assert status == 200 and json.loads(body) == {"status": "ok"}
+
+
+def test_login_per_ip_failure_cap_and_isolation(web):
+    """同一 IP 輪換帳號噴灑有 per-IP 失敗上限；另一 IP 的合法登入不受影響。"""
+    for i in range(20):
+        assert login(web, f"nobody{i}", "x", ip="10.0.0.9")[0] == 403
+    assert login(web, "nobody-extra", "x", ip="10.0.0.9")[0] == 429
+    assert login(web, "planner", ip="10.0.0.10")[0] == 303
+
+
+def test_login_table_full_evicts_oldest_instead_of_locking(web, monkeypatch):
+    """追蹤表滿時淘汰最舊的 key，新來源的合法登入不得被 429。"""
+    monkeypatch.setattr("partpilot.web.LOGIN_TRACKED_PAIRS", 3)
+    for i in range(3):
+        assert login(web, f"u{i}", "x", ip=f"10.1.0.{i}")[0] == 403
+    assert login(web, "planner", ip="10.1.0.99")[0] == 303
+    assert len(web[0].login_attempts) <= 3
+
+
+def test_missing_llm_model_is_clear_chinese_error_not_500(web, monkeypatch):
+    """真實模式缺 LLM_MODEL：回中文 503，不洩漏 SDK 細節，也不是籠統 500。"""
+    server, _ = web
+    cookie = session(web, "planner")
+    server.service.cfg.mode = "real"
+    server.service.cfg.api_key = "k" * 20
+    server.service.cfg.model = ""
+    status, _, body = request(server, "/api/ask", method="POST", cookie=cookie,
+                              body=json.dumps({"question": "CAP-000101 庫存"}))
+    assert status == 503
+    msg = json.loads(body)["error"]
+    assert "LLM_MODEL" in msg and "anthropic" not in msg.lower() and "Traceback" not in msg

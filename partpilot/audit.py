@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+from typing import Any
 
 from .state_lock import file_lock
 
@@ -98,7 +99,7 @@ class UsageLog:
     def log(self, username: str, conv_id: str, model: str, usage: dict, latency_s: float, step: str) -> dict:
         """寫一行並回傳 {"input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens","cost_usd",...}。
         cost = (input + cache_creation×1.25 + cache_read×0.1)×in價 + output×out價，除以 1e6。"""
-        prices = PRICES_PER_MTOK.get(model, PRICES_PER_MTOK["default"])
+        prices: tuple[float, ...] = tuple(PRICES_PER_MTOK.get(model, PRICES_PER_MTOK["default"]))
         override = os.environ.get("PARTPILOT_PRICE_" + model)
         if override:
             try:
@@ -107,7 +108,7 @@ class UsageLog:
                     raise ValueError
             except ValueError:
                 raise ValueError("token 價格設定須為非負數的 in,out") from None
-        record = {key: int(usage.get(key, 0) or 0) for key in TOKEN_KEYS}
+        record: dict[str, Any] = {key: int(usage.get(key, 0) or 0) for key in TOKEN_KEYS}
         record["cost_usd"] = ((record["input_tokens"] + record["cache_creation_input_tokens"] * 1.25
                                + record["cache_read_input_tokens"] * 0.1) * prices[0]
                               + record["output_tokens"] * prices[1]) / 1e6

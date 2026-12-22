@@ -1,4 +1,5 @@
 """標準庫 HTTP 入口；所有資料操作交由 Service 授權。"""
+from collections import OrderedDict
 from html import escape
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,14 +12,24 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from .llm import LLMError
+
 LOG = logging.getLogger(__name__)
 LOGIN_WINDOW = 300
 LOGIN_ATTEMPTS = 5
+LOGIN_IP_ATTEMPTS = 20
 LOGIN_TRACKED_PAIRS = 4096
+LOGIN_TRACKED_IPS = 4096
 
 
 def _e(value):
     return escape(str(value), quote=True)
+
+
+def _llm_hint(exc):
+    """只回我們自己寫的中文設定提示；SDK 或套件的原始訊息一律不外露。"""
+    text = str(exc)
+    return text if text.startswith(("請設定", "請明確設定")) else "模型服務設定或連線異常。"
 
 
 def _table(headers, rows):
@@ -69,25 +80,47 @@ class Server(ThreadingHTTPServer):
         self.service = service
         self.sessions = {}
         self.session_lock = threading.RLock()
-        self.login_attempts = {}
+        self.login_attempts = OrderedDict()
+        self.login_ip_attempts = OrderedDict()
         self.login_lock = threading.Lock()
         super().__init__(address, Handler)
 
     def reserve_login(self, key):
+        """key 為 (來源 IP, 帳號)。同時套用「IP＋帳號」與「單一 IP 全部帳號」兩種計數（各自獨立的表）。"""
+        ip = key[0]
         with self.login_lock:
             now = time.monotonic()
-            for expired in [pair for pair, (until, _) in self.login_attempts.items() if until <= now]:
-                del self.login_attempts[expired]
-            if key not in self.login_attempts and len(self.login_attempts) >= LOGIN_TRACKED_PAIRS:
-                return LOGIN_WINDOW
-            until, count = self.login_attempts.get(key, (now + LOGIN_WINDOW, 0))
-            if count >= LOGIN_ATTEMPTS:
-                return math.ceil(until - now)
-            self.login_attempts[key] = (until, count + 1)
+            for table in (self.login_attempts, self.login_ip_attempts):
+                for expired in [k for k, (until, _) in table.items() if until <= now]:
+                    del table[expired]
+            pair_until, pair_count = self.login_attempts.get(key, (now + LOGIN_WINDOW, 0))
+            ip_until, ip_count = self.login_ip_attempts.get(ip, (now + LOGIN_WINDOW, 0))
+            if pair_count >= LOGIN_ATTEMPTS:
+                return math.ceil(pair_until - now)
+            if ip_count >= LOGIN_IP_ATTEMPTS:
+                return math.ceil(ip_until - now)
+            for table, k, entry, cap in ((self.login_attempts, key, (pair_until, pair_count + 1), LOGIN_TRACKED_PAIRS),
+                                         (self.login_ip_attempts, ip, (ip_until, ip_count + 1), LOGIN_TRACKED_IPS)):
+                table[k] = entry
+                table.move_to_end(k)
+                while len(table) > cap:
+                    table.popitem(last=False)
             return 0
+
+    def release_login(self, key):
+        """登入成功：清除該帳號的失敗計數，並讓來源 IP 的計數退一次。"""
+        with self.login_lock:
+            self.login_attempts.pop(key, None)
+            if key[0] in self.login_ip_attempts:
+                until, count = self.login_ip_attempts[key[0]]
+                if count <= 1:
+                    del self.login_ip_attempts[key[0]]
+                else:
+                    self.login_ip_attempts[key[0]] = (until, count - 1)
 
 
 class Handler(BaseHTTPRequestHandler):
+    server: Server
     def log_request(self, code="-", size="-"):
         LOG.info(json.dumps({"event": "http_request", "request_id": getattr(self, "request_id", None),
                              "method": self.command, "status": int(code) if code != "-" else None}))
@@ -204,8 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                     if user is None:
                         self._login_form(403, "登入失敗：帳號或密碼錯誤")
                         return
-                    with self.server.login_lock:
-                        self.server.login_attempts.pop(key, None)
+                    self.server.release_login(key)
                     token = secrets.token_urlsafe(32)
                     with self.server.session_lock:
                         self.server.sessions[token] = (user, time.monotonic() + 43200, secrets.token_urlsafe(32))
@@ -297,6 +329,9 @@ catch(err){document.getElementById('status').textContent=err.message;}finally{b.
                 self._json(200, svc.run_clean(user))
             else:
                 self._json(404, {"error": "找不到此頁面或操作"})
+        except LLMError as exc:
+            LOG.error(json.dumps({"event": "llm_unavailable", "request_id": self.request_id}))
+            self._json(503, {"error": "模型服務尚未就緒：" + _llm_hint(exc) + "。請洽系統管理員。"})
         except Exception as exc:
             if isinstance(exc, PermissionError) and exc.errno is None:
                 self._json(403, {"error": str(exc)})

@@ -161,7 +161,7 @@ class ToolExecutor:
             return response
         except PermissionDenied as exc:
             result = "permission_denied"
-            if self.audit is not None and name == "impact_analysis":
+            if self.audit is not None:
                 self.audit.log(self.user, "denied", {"action": "tool", "name": name})
             return {"error": result, "message": str(exc)}
         except ValueError as exc:
@@ -258,7 +258,10 @@ class ToolExecutor:
             for parent in parents:
                 a = self.engine.alternates(part, parent, fg, day)
                 scope = self.policy.scope_parts()
-                visible = lambda alt: scope is None or alt in scope
+
+                def visible(alt, scope=scope):
+                    return scope is None or alt in scope
+
                 alts[parent] = {"usable": [u["Alt"] + "(" + u["AltRecID"] + ")" for u in a["usable"] if visible(u["Alt"])],
                                 "rejected": [r["Alt"] + ":" + ";".join(r["reasons"]) for r in a["rejected"] if visible(r["Alt"])]}
             products.append({"fg": fg, "qty_per_unit": per_unit, "direct_parents": parents,
@@ -312,7 +315,7 @@ class ToolExecutor:
                     prefix = {"DC": "FGD", "AC": "FGA"}.get(line)
                     if not prefix:
                         raise ValueError("product_line 只能是 DC 或 AC。")
-                    children = {}
+                    children: dict[str, set] = {}
                     for row in self.engine.data.get("bom", []):
                         children.setdefault(row["Parent"], set()).add(row["Child"])
                     reach = {k for k in self.engine.data.get("parts", {}) if k.startswith(prefix)}

@@ -1,6 +1,9 @@
 """角色權限。所有料件資料出口都經過這裡。"""
 from __future__ import annotations
 
+import re
+from typing import AbstractSet, Optional
+
 GROUPS = {
     "功率半導體": ["MOS", "IGB", "DIO"],
     "被動元件": ["CAP", "RES", "IND"],
@@ -15,7 +18,7 @@ _PART_FIELDS = {
     "PartNo", "Part", "part", "Child", "Parent", "Alt", "Primary",
     "AltPartNo", "PrimaryPartNo", "primary", "parent", "child", "fg",
 }
-_PART_RE = __import__("re").compile(r"\b(?:FG[DA]\d{3}-\d{2}|SA\d{6}|[A-Z]{3}-\d{6})\b")
+_PART_RE = re.compile(r"\b(?:FG[DA]\d{3}-\d{2}|SA\d{6}|[A-Z]{3}-\d{6})\b")
 _FREE_TEXT = {"notes", "note", "message", "reasons"}
 _PART_LISTS = {"finished_goods", "part_nos", "only_parts"}
 _DASHES = str.maketrans({c: "-" for c in "‐‑‒–—−﹣－"})
@@ -37,28 +40,29 @@ class Policy:
         self.user = user
         self.engine = engine
         self._scope_ready = False
-        self._scope = None
+        self._scope: Optional[AbstractSet[str]] = None
 
     def scope_parts(self):
         """product_line/component 可看的料號集合（動態由 BOM／替代料／主檔計算）；supply_chain/plant_control 回 None 表示全集團；admin 回空集合。"""
         if self._scope_ready:
             return self._scope
+        scope: Optional[AbstractSet[str]]
         role = self.user.get("role")
         parts = self.engine.data.get("parts", {})
         bom = self.engine.data.get("bom", [])
         if role in {"supply_chain", "plant_control"}:
             scope = None
         elif role in {"product_line", "component"}:
-            edges = {}
+            edges: dict[str, set] = {}
             if role == "product_line":
                 prefix = {"DC": "FGD", "AC": "FGA"}.get(
-                    self.user.get("product_line"))
+                    self.user.get("product_line") or "")
                 scope = {p for p, row in parts.items()
                          if prefix and p.startswith(prefix) and row.get("PartType") == "FG"}
                 for row in bom:
                     edges.setdefault(row["Parent"], set()).add(row["Child"])
             else:
-                commodities = GROUPS.get(self.user.get("commodity_group"), [])
+                commodities = GROUPS.get(self.user.get("commodity_group") or "", [])
                 scope = {p for p, row in parts.items()
                          if row.get("PartType") == "RM" and row.get("Commodity") in commodities}
                 for row in bom:
@@ -137,7 +141,7 @@ class Policy:
             if isinstance(value, list):
                 if field == "path" and any(outside(p) for p in value):
                     return _REMOVED
-                result = []
+                kept = []
                 for item in value:
                     if field == "paths" and isinstance(item, list) and any(outside(p) for p in item):
                         continue
@@ -146,8 +150,8 @@ class Policy:
                         continue
                     cleaned = visit(item, field if isinstance(item, str) else None)
                     if cleaned is not _REMOVED:
-                        result.append(cleaned)
-                return result
+                        kept.append(cleaned)
+                return kept
             return value
 
         result = visit(obj)
@@ -156,4 +160,4 @@ class Policy:
     def can_approve(self, commodity: str) -> bool:
         """只有 component 且 commodity 在自己的群組內。"""
         return (self.user.get("role") == "component"
-                and commodity in GROUPS.get(self.user.get("commodity_group"), []))
+                and commodity in GROUPS.get(self.user.get("commodity_group") or "", []))

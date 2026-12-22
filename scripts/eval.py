@@ -177,6 +177,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="自動化問答評測與模型比較（會呼叫設定的 LLM）")
     parser.add_argument("--models", help="以逗號分隔的模型名稱（預設使用 LLM_MODEL 或離線模式名稱）")
     parser.add_argument("--cases", help="只執行指定案例名稱，以逗號分隔，例如 bom_expansion,where_used")
+    parser.add_argument("--out-dir", help="報告與結果輸出目錄（預設 eval/out/，不會覆寫已提交的 eval/report.md；"
+                                          "要更新已提交的報告請明確傳入 --out-dir eval）")
     parser.add_argument("--workers", type=positive_int, default=4,
                         help="平行工作數（預設：%(default)s）")
     args = parser.parse_args(argv)
@@ -191,6 +193,7 @@ def main(argv=None):
         if cfg.mode == "real" and not cfg.api_key.strip():
             parser.error("真實模型評測需要 LLM_API_KEY")
         eval_dir = ROOT / "eval"
+        out_dir = Path(args.out_dir).expanduser() if args.out_dir else eval_dir / "out"
         with (eval_dir / "eval_set.json").open(encoding="utf-8") as stream:
             cases = json.load(stream)["cases"]
         with (eval_dir / "eval_real_set.json").open(encoding="utf-8") as stream:
@@ -218,6 +221,7 @@ def main(argv=None):
                 return 1
             users.append(user)
 
+        out_dir.mkdir(parents=True, exist_ok=True)
         results = {}
         with TemporaryDirectory(prefix="partpilot-eval-") as directory:
             fixtures = fixture_services(svc, cases, Path(directory))
@@ -227,12 +231,12 @@ def main(argv=None):
                                for case, user in zip(cases, users)]
                     rows = [future.result() for future in futures]
                 results[model] = rows
-                with (eval_dir / f"results-{model}.json").open("w", encoding="utf-8") as stream:
+                with (out_dir / f"results-{model}.json").open("w", encoding="utf-8") as stream:
                     json.dump(rows, stream, ensure_ascii=False, indent=2)
                     stream.write("\n")
 
         table, report = build_report(results, cfg.mode)
-        report_path = eval_dir / ("report.md" if cfg.mode == "demo" else f"report-{cfg.mode}.md")
+        report_path = out_dir / ("report.md" if cfg.mode == "demo" else f"report-{cfg.mode}.md")
         report_path.write_text(report, encoding="utf-8")
         print(table)
         return 0
