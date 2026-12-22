@@ -21,12 +21,28 @@ INVENTORY = {"tool": "get_inventory",
     "1. CAP-000101 在 PLANT-A 可用 140 PCS。\n2. 共 2 批庫存。",
     "截至 2026年11月6日，CAP-000101 在 PLANT-A 可用 140 PCS。",
     "截至基準日 2026-11-06，CAP-000101 在 PLANT-A 可用 140 PCS。",
-    "CAP-000101 在 PLANT-A 可用 140 PCS，約可支應 3 台成品。",
     "① CAP-000101 可用 140 PCS\n② 共 2 批",
 ])
 def test_well_formed_answers_are_kept(answer):
     """依需求：正常格式（編號清單、基準日 2026-11-06、小計數詞）不是事實主張，不得被誤判而換成摘要。"""
     assert grounded_answer(answer, [INVENTORY]) == answer
+
+
+def test_small_count_kept_only_when_in_tool_result():
+    """數量一律須有工具依據：結果含 max_buildable=3 時「3 台」保留；不含時是幻覺，須擋。"""
+    answer = "FGD010-01 約可支應 3 台成品。"
+    with_it = {"tool": "shortage", "result": {"part": "FGD010-01", "max_buildable": 3, "shortages": []}}
+    without = {"tool": "shortage", "result": {"part": "FGD010-01", "max_buildable": 5, "shortages": []}}
+    assert grounded_answer(answer, [with_it]) == answer
+    assert grounded_answer(answer, [without]) != answer
+    assert grounded_answer("約可支應 3 台成品。", [INVENTORY]) != "約可支應 3 台成品。"
+
+
+def test_counts_derivable_from_lists_are_grounded():
+    """list 長度（len）可由結果直接導出：2 筆 pos 說「2 筆」保留，說「4 筆」被擋。"""
+    row = {"tool": "get_inbound", "result": {"part": "CAP-000101", "qty": 90, "pos": [{"po": "PO1"}, {"po": "PO2"}]}}
+    assert grounded_answer("共 2 筆採購單。", [row]) == "共 2 筆採購單。"
+    assert grounded_answer("共 4 筆採購單。", [row]) != "共 4 筆採購單。"
 
 
 @pytest.mark.parametrize("answer", [

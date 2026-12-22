@@ -127,7 +127,7 @@ Docker 以 UID/GID 10001 執行，並透過 `GET /health` 檢查 HTTP 服務。�
 .venv/bin/python -m pytest -q --cov=partpilot --cov-report=term-missing --cov-fail-under=75
 ```
 
-2026-12-22 實測 **128 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
+2026-12-22 實測 **129 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
 
 ### 重跑模型評測
 
@@ -186,7 +186,7 @@ LLM_MODE=real .venv/bin/python scripts/eval.py
 
 - `data/sample/` 的範例資料是自產的假資料，不代表任何真實公司的料件、價格或供應商。
 - demo 模式不呼叫 LLM，只認得上面列的固定句型；口語問法、相對日期、交期影響分析都需要真實 LLM。
-- 正式使用需要設定 `LLM_MODE=real`、`LLM_API_KEY` 與 `LLM_MODEL`。模型輸出的數字與料號檢查只能驗證它們是否出現在授權結果中，無法驗證文字對應的欄位關係；基準日與問題中的日期、1～10 的小整數計數詞（批、筆、台…）不核對。
+- 正式使用需要設定 `LLM_MODE=real`、`LLM_API_KEY` 與 `LLM_MODEL`。模型輸出的數字與料號檢查只能驗證它們是否出現在授權結果中，無法驗證文字對應的欄位關係；只有編號清單序號、基準日與問題中的日期不核對，所有數量（含小計數）都必須來自工具結果。
 - 登入限流、工作階段與檔案型狀態的取捨與限制見 [ADR 0001](docs/adr/0001-設計取捨.md)（單機記憶體、稽核檔為明文 JSONL、不防分散式噴灑）。
 
 ## 作者
