@@ -59,7 +59,7 @@ flowchart LR
 ## 最重要的三個設計決定
 
 1. **數字全部由 Python 引擎計算。** LLM 只負責理解問題、選工具、組織回答。BOM 用量、損耗、可用庫存、缺料台數都是程式算出來的，避免 LLM 算錯數字。
-2. **權限在工具層先過濾。** 工具結果在交給 LLM 之前，就已經移除權限外的料號、廠區和敏感欄位，LLM 根本看不到這些資料，所以就算被誘導也無法洩漏。
+2. **權限在工具層先過濾。** 工具在執行前驗證角色及範圍，並在結果送給 LLM 前移除權限外的料號、廠區和敏感欄位。查詢文字與工單備註無法授予工具權限。
 3. **LLM 包成單一介面。** Agent 只依賴一個 `create()` 介面，換 LLM 廠商只要換一個 client；另外有不需要 API key 的 demo 模式（`LLM_MODE=demo`），用關鍵字規則選工具，方便離線展示。
 
 ## 快速開始
@@ -72,21 +72,78 @@ docker compose up --build
 
 打開 `http://127.0.0.1:18765`。
 
-**本機 demo（不需 API key）**
+### 3 分鐘離線 demo
+
+1. 在 repo 根目錄用 Python 3.12 以上建立虛擬環境並安裝依賴。已有符合 `requirements.txt` 的環境可直接使用。
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && bash scripts/demo.sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
 ```
+
+2. 用一個獨立的暫存目錄初始化範例資料與帳號。密碼只在本次終端的環境變數中設定，以下指令在同一個終端執行。
+
+```bash
+export LLM_MODE=demo
+demo_dir="$(mktemp -d)"
+export PARTPILOT_STATE_DIR="$demo_dir/state" PARTPILOT_CLEAN_DIR="$demo_dir/clean"
+export PARTPILOT_RAW_DIR=data/sample
+export PARTPILOT_INIT_PASSWORD="$(.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(18))')"
+export PARTPILOT_PASSWORD="$PARTPILOT_INIT_PASSWORD"
+.venv/bin/python scripts/make_sample_data.py
+.venv/bin/python -m partpilot init-users
+.venv/bin/python -m partpilot clean --user sys_admin
+```
+
+3. 用工廠物控帳號先查自己的廠區，再用同一帳號查另一個廠區。
+
+```bash
+.venv/bin/python -m partpilot ask --user plant_a "PLANT-A CAP-000101 庫存"
+.venv/bin/python -m partpilot ask --user plant_a "PLANT-B CAP-000101 庫存"
+```
+
+第一筆顯示可用庫存 **140 PCS**，第二筆回傳 `permission_denied`。
+
+4. 改用系統管理員查看最近五筆稽核事件。被拒絕的工具呼叫會保留結果代碼，提問原文和工具參數會從畫面輸出移除。
+
+```bash
+.venv/bin/python -m partpilot audit --user sys_admin --limit 5
+```
+
+也可在同一個終端執行 `bash scripts/demo.sh` 啟動網頁版，再到 <http://127.0.0.1:18765> 用 `plant_a` 和本次的示範密碼登入。埠號預設 18765，可用環境變數 `PARTPILOT_PORT` 覆寫（例如 `PARTPILOT_PORT=18800 bash scripts/demo.sh`）。按 `Ctrl+C` 停止服務。
 
 **接真實 LLM**
 
-複製 `.env.example` 為 `.env`，填入 `LLM_API_KEY`、`LLM_MODEL`，並設定 `LLM_MODE=real`。
+複製 `.env.example` 為 `.env`，填入 `LLM_API_KEY` 和服務端授權的模型代號 `LLM_MODEL`，並設定 `LLM_MODE=real`。使用自動路由時另設 `LLM_MODEL_FAST` 和 `PARTPILOT_ROUTE=auto`。
+
+Docker 以 UID/GID 10001 執行，並透過 `GET /health` 檢查 HTTP 服務。升級時，既有資料 volume 須允許 UID/GID 10001 讀寫；請保留原帳號檔與稽核資料。
 
 **跑測試**
 
 ```bash
-.venv/bin/python -m pytest -q
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m ruff check .
+.venv/bin/python -m mypy
+.venv/bin/python -m pytest -q --cov=partpilot --cov-report=term-missing --cov-fail-under=75
 ```
+
+2026-12-22 實測 **149 項測試通過**。僅跑測試可用 `.venv/bin/python -m pytest -q`。
+
+### 重跑模型評測
+
+使用三分鐘 demo 所建的資料與帳號，保留同一終端的 `PARTPILOT_PASSWORD`、`PARTPILOT_STATE_DIR` 和 `PARTPILOT_CLEAN_DIR`。
+
+```bash
+LLM_MODE=demo .venv/bin/python scripts/eval.py --models demo
+```
+
+已完成真實模型設定時，可執行下列指令。這會呼叫已配置的模型服務。成組替代案例在暫存目錄載入專用資料，原示範資料可照常使用。
+
+```bash
+LLM_MODE=real .venv/bin/python scripts/eval.py
+```
+
+離線規則評測預設寫入 `eval/out/`（已列入 `.gitignore`），不會覆寫已提交的 `eval/report.md`（含「真實模型驗證狀態」）；真實模型結果寫入 `eval/out/report-real.md`。要指定目錄用 `--out-dir`，刻意更新已提交報告才傳 `--out-dir eval` 並手動補回驗證狀態一節。報告包含選定的口語查詢、交期影響、成組替代及廠區權限案例。
 
 **命令列子指令**（`.venv/bin/python -m partpilot <子指令>`）
 
@@ -98,6 +155,16 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && bash scrip
 | `review --user <帳號> [--approve ID \| --reject ID] [--choice N]` | 列出、核准或駁回待確認資料 | 零件工程師 |
 | `audit --user sys_admin` | 查看稽核與 token 用量彙總 | 系統管理員 |
 | `serve [--host] [--port]` | 啟動網頁，預設 `127.0.0.1:18765` | — |
+
+## 安全設計
+
+- **Web 工作階段**。登出使用帶工作階段 CSRF 權杖的表單。登入按帳號與連線 IP 計數，五分鐘內最多五次嘗試，超限回 HTTP 429。經 HTTPS 部署時設 `PARTPILOT_SECURE_COOKIE=1`；本機 HTTP demo 使用預設值。
+- **對話與檔案寫入**。對話延續最多保留最近六輪、共 12,000 字元；七天後到期。帳號、核准與 JSONL 紀錄在單機上使用跨程序檔案鎖。查閱稽核最多取最近 1,000 筆。
+- **真實模型回應**。暫時性連線、限流或服務端錯誤可重試一次；可用的授權工具結果會用於降級回應。回答中的數字、日期與料號需有工具資料可對照。HTTP 錯誤回傳 `X-Request-ID`，可對照 JSON 日誌。
+- **工具層 RBAC 與 `Policy.redact()`**。工具執行前檢查角色、料號與廠區，執行後遞迴移除範圍外資料列及角色無權查看的欄位，再把結果交回 Agent。[工具授權](partpilot/tools.py#L138)、[工具結果遮罩](partpilot/authz.py#L100)
+- **單價統計的最小樣本數**。`price_stats` 只計入有限數值，有效單價少於 4 筆時，筆數、平均、最低與最高都顯示「少於 4」。[樣本數判斷](partpilot/tools.py#L338)
+- **PBKDF2 密碼雜湊**。每個帳號使用 16 位元組的隨機 salt，PBKDF2-HMAC-SHA256 執行 200,000 次迭代，登入時以 `hmac.compare_digest()` 比對。[partpilot/auth.py:15](partpilot/auth.py#L15)、[帳號驗證](partpilot/auth.py#L77)
+- **稽核查閱脫敏**。原始事件寫入本機 JSONL，建立檔案時權限為 `0600`。管理員透過 CLI 或網頁查看時，`sanitize()` 依白名單保留事件欄位，排除原始提問和工具參數。[紀錄寫入](partpilot/audit.py#L15)、[查閱限制](partpilot/audit.py#L65)、[脫敏](partpilot/audit.py#L143)、[服務入口](partpilot/service.py#L141)
 
 ## 預設帳號與角色
 
@@ -117,9 +184,12 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && bash scrip
 
 ## 已知限制
 
+- 登入限流：同一 IP＋帳號每 5 分鐘 5 次、同一 IP 的所有帳號合計每 5 分鐘 20 次失敗即回 429；在反向代理／NAT 後面同一出口會共用計數（詳見 ADR）。
+
 - `data/sample/` 的範例資料是自產的假資料，不代表任何真實公司的料件、價格或供應商。
 - demo 模式不呼叫 LLM，只認得上面列的固定句型；口語問法、相對日期、交期影響分析都需要真實 LLM。
-- 正式使用需要接真實 LLM（設定 `LLM_MODE=real` 和 API key）。
+- 正式使用需要設定 `LLM_MODE=real`、`LLM_API_KEY` 與 `LLM_MODEL`。模型輸出的數字與料號檢查只能驗證它們是否出現在授權結果中，無法驗證文字對應的欄位關係；只有編號清單序號、基準日與問題中的日期不核對，所有數量（含小計數）都必須來自工具結果。
+- 登入限流、工作階段與檔案型狀態的取捨與限制見 [ADR 0001](docs/adr/0001-設計取捨.md)（單機記憶體、稽核檔為明文 JSONL、不防分散式噴灑）。
 
 ## 作者
 

@@ -17,7 +17,7 @@ def _env(name, default=""):
 class Config:
     api_key: str = field(default_factory=lambda: _env("LLM_API_KEY"), repr=False)
     base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL"))
-    model: str = field(default_factory=lambda: _env("LLM_MODEL", "claude-opus-5-5"))
+    model: str = field(default_factory=lambda: _env("LLM_MODEL"))
     fast_model: str = field(default_factory=lambda: _env("LLM_MODEL_FAST", ""))
     route: str = field(default_factory=lambda: _env("PARTPILOT_ROUTE", "off"))
     mode: str = field(default_factory=lambda: _env("LLM_MODE", "real"))

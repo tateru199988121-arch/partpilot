@@ -39,4 +39,4 @@ else:
 PY
 "$PYTHON" -m partpilot clean --user sys_admin
 export LLM_MODE="$serve_mode"
-exec "$PYTHON" -u -m partpilot serve --host "${PARTPILOT_HOST:-127.0.0.1}" --port 18765
+exec "$PYTHON" -u -m partpilot serve --host "${PARTPILOT_HOST:-127.0.0.1}" --port "${PARTPILOT_PORT:-18765}"

@@ -17,7 +17,7 @@ def A(i, pri, alt, scope="GLOBAL", sv=None, prio=1, ratio=1.0, bi=False, mix=Tru
     return {"AltRecID": i, "Primary": pri, "Alt": alt, "Scope": scope, "ScopeValue": sv, "Priority": prio, "QtyRatio": ratio,
             "Bidirectional": bi, "MixAllowed": mix, "BundleID": bnd, "Status": st, "ValidFrom": vf, "ValidTo": vt, "Remark": ""}
 
-def I(plant, part, lot, qty, qc="合格", dc="2620"):
+def inv(plant, part, lot, qty, qc="合格", dc="2620"):
     return {"Plant": plant, "PartNo": part, "LotNo": lot, "DateCode": dc, "QCStatus": qc, "Qty": qty, "StorageLoc": "X"}
 
 def PO(no, plant, part, q, eta, st="Open"):
@@ -51,11 +51,11 @@ def eng():
                     A("ALT0000006", "MOS-000001", "MOS-000002", "PARENT", "SA100001", mix=False, bnd="BND-0001"),
                     A("ALT0000007", "DIO-000001", "DIO-000002", "PARENT", "SA100001", mix=False, bnd="BND-0001"),
                     A("ALT0000008", "CAP-000001", "CAP-000002", "PRODUCTLINE", "AC", prio=5)],
-     "inventory": [I("PLANT-C", "CAP-000001", "L1", 1000), I("PLANT-C", "CAP-000001", "L2", 500, qc="待驗"),
-                   I("PLANT-D", "CAP-000001", "L3", 9999), I("PLANT-C", "CAP-000002", "L4", 120, dc="2640"),
-                   I("PLANT-C", "MOS-000001", "L5", 150), I("PLANT-C", "MOS-000002", "L6", 40),
-                   I("PLANT-C", "DIO-000001", "L7", 1000), I("PLANT-C", "DIO-000002", "L8", 30),
-                   I("PLANT-C", "CBL-000001", "L9", 500.0)],
+     "inventory": [inv("PLANT-C", "CAP-000001", "L1", 1000), inv("PLANT-C", "CAP-000001", "L2", 500, qc="待驗"),
+                   inv("PLANT-D", "CAP-000001", "L3", 9999), inv("PLANT-C", "CAP-000002", "L4", 120, dc="2640"),
+                   inv("PLANT-C", "MOS-000001", "L5", 150), inv("PLANT-C", "MOS-000002", "L6", 40),
+                   inv("PLANT-C", "DIO-000001", "L7", 1000), inv("PLANT-C", "DIO-000002", "L8", 30),
+                   inv("PLANT-C", "CBL-000001", "L9", 500.0)],
      "po": [PO("PO00000001", "PLANT-C", "CAP-000001", 300, "2026-11-15"), PO("PO00000002", "PLANT-C", "CAP-000001", 700, "2026-11-18"),
             PO("PO00000003", "PLANT-C", "CAP-000001", 50, "2026-11-01", st="Closed")],
      "review": [], "issues": [], "excluded": {},
@@ -85,8 +85,8 @@ def test_available_and_inbound(eng):
 
 def test_shelf_life(eng):
     eng.data["attrs"]["CAP-000002"]["ShelfLifeMonths"] = 6.0
-    eng.data["inventory"].append(I("PLANT-C", "CAP-000002", "L10", 1000, dc="2601"))   # 2025-12-29 +6 月 = 2026-06-29 已過期
-    eng.data["inventory"].append(I("PLANT-C", "CAP-000002", "L11", 7, dc=None))
+    eng.data["inventory"].append(inv("PLANT-C", "CAP-000002", "L10", 1000, dc="2601"))   # 2025-12-29 +6 月 = 2026-06-29 已過期
+    eng.data["inventory"].append(inv("PLANT-C", "CAP-000002", "L11", 7, dc=None))
     a = eng.available("CAP-000002", "PLANT-C", D)
     assert a["qty"] == 120 and a["excluded"].get("expired") == 1 and a["excluded"].get("datecode_invalid") == 1
 

@@ -1,5 +1,6 @@
 """資料清理（用 data/sample 的自產資料 + 小型手做 CSV）。"""
-import csv, json, os
+import json
+import os
 import pytest
 from partpilot.clean import run_clean, load_clean
 from tests.conftest import RAW
@@ -20,7 +21,9 @@ def write(d, rows):
 
 @pytest.fixture
 def small(tmp_path):
-    raw = tmp_path / "raw"; raw.mkdir(); out = tmp_path / "out"
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    out = tmp_path / "out"
     write(str(raw), {
      "parts_master.csv": [
       "FGD010-01,10kW DC,FG,,AC,PCS,Active,M,,,7,1,100",          # ProductLine 與料號不符 → DC
@@ -138,7 +141,8 @@ def test_real_data_runs(tmp_path):
     assert all(i["Plant"] in ("PLANT-C", "PLANT-D", "PLANT-A", "PLANT-B") for i in d["inventory"])
 
 def test_bom_normalized_duplicates_not_conflict(tmp_path):
-    raw = tmp_path / "raw"; raw.mkdir()
+    raw = tmp_path / "raw"
+    raw.mkdir()
     write(str(raw), {
      "parts_master.csv": ["FGD010-01,FG,FG,,DC,PCS,Active,M,,,7,1,100", "SA100001,板,SA,,DC,PCS,Active,M,,,7,1,10",
                           "CAP-100001,電容,RM,CAP,,PCS,Active,B,供應商-01,X1,14,100,0.5",
@@ -156,7 +160,8 @@ def test_bom_normalized_duplicates_not_conflict(tmp_path):
     assert d["attrs"]["CAP-100001"]["ShelfLifeMonths"] is None   # 衝突待確認 → 無法確認效期
 
 def test_alternates_differ_only_in_id_are_duplicates(tmp_path):
-    raw = tmp_path / "raw"; raw.mkdir()
+    raw = tmp_path / "raw"
+    raw.mkdir()
     write(str(raw), {
      "parts_master.csv": ["CAP-100001,電容,RM,CAP,,PCS,Active,B,供應商-01,X1,14,100,0.5", "CAP-100002,電容,RM,CAP,,PCS,Active,B,供應商-01,X1,14,100,0.5"],
      "alternates.csv": ["ALT0000001,CAP-100001,CAP-100002,GLOBAL,,1,1,N,Y,,Approved,2025-01-01,,",

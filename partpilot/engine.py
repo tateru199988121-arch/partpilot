@@ -11,7 +11,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 
 _ZERO = Fraction(0)
@@ -83,16 +83,16 @@ class Engine:
     def __init__(self, data: dict):
         self.data = data
         self._parts = data.get("parts", {})
-        self._bom_parent = defaultdict(list)
-        self._bom_child = defaultdict(list)
-        self._alt_primary = defaultdict(list)
-        self._alt_alt = defaultdict(list)
-        self._alt_signatures = defaultdict(set)
-        self._alt_records = {}
-        self._bundles = defaultdict(list)
-        self._inventory = defaultdict(list)
-        self._po = defaultdict(list)
-        self._indexed = {}
+        self._bom_parent: defaultdict[Any, list] = defaultdict(list)
+        self._bom_child: defaultdict[Any, list] = defaultdict(list)
+        self._alt_primary: defaultdict[Any, list] = defaultdict(list)
+        self._alt_alt: defaultdict[Any, list] = defaultdict(list)
+        self._alt_signatures: defaultdict[Any, set] = defaultdict(set)
+        self._alt_records: dict[Any, Any] = {}
+        self._bundles: defaultdict[Any, list] = defaultdict(list)
+        self._inventory: defaultdict[Any, list] = defaultdict(list)
+        self._po: defaultdict[Any, list] = defaultdict(list)
+        self._indexed: dict[Any, Any] = {}
         self._sync_indexes()
 
     def _sync_indexes(self):
@@ -178,7 +178,7 @@ class Engine:
 
     def _requirements(self, part_no, day):
         """Unrounded per-top requirements and per-board positions for allocation."""
-        rm = {}
+        rm: dict[str, Any] = {}
         excluded = self._clean_excluded("bom")
         # A shared SA may be reached through several paths. Count an excluded row once.
         seen_exclusions = set()
@@ -519,7 +519,8 @@ class Engine:
                 stocks[no] = (_decimal(inv["qty"]), _decimal(incoming["qty"]))
                 # Global cleaning counts refer to rows, not to the number of lookups.
                 for report in (inv, incoming):
-                    for reason, count in report["excluded"].items():
+                    # inv/incoming 皆為含 excluded dict 的報表；union 型別推論過寬（object），故精準忽略 union-attr。
+                    for reason, count in report["excluded"].items():  # type: ignore[union-attr]
                         if reason.startswith("clean_"):
                             excluded[reason] = count
                         else:
@@ -546,7 +547,7 @@ class Engine:
 
         def simulate(count):
             pools, states, positions, position_copies = {}, {}, defaultdict(list), {}
-            alt_consumed = defaultdict(lambda: _ZERO)
+            alt_consumed: defaultdict[str, Any] = defaultdict(lambda: _ZERO)
             notes = []
 
             def pool(no):
@@ -618,7 +619,7 @@ class Engine:
                                     break
                                 ratio = alt["_ratio"]
                                 if alt["BundleID"]:
-                                    members = []
+                                    members: list = []
                                     for member in alt["bundle_members"]:
                                         member_positions = positions.get((context, member["Primary"]), [])
                                         if not member_positions:
@@ -627,8 +628,8 @@ class Engine:
                                         members.append((member, member_positions))
                                     if not members:
                                         continue
-                                    per_alt = defaultdict(lambda: _ZERO)
-                                    limit = None
+                                    per_alt: defaultdict[str, Any] = defaultdict(lambda: _ZERO)
+                                    limit: Any = None  # 第一輪迴圈後必為 int；成組至少有一個成員
                                     for member, member_positions in members:
                                         per_board = sum((p["per_board"] for p in member_positions), _ZERO)
                                         boards = min(_floor((p["capacity"] - p["covered"]) / p["per_board"])

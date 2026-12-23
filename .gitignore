@@ -19,3 +19,5 @@ logs/
 eval/*ORIGINAL*
 GROK.md
 tasks.md
+eval/out/
+.coverage

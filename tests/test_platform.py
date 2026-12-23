@@ -1,5 +1,9 @@
 """登入、稽核、token 紀錄、LLM 介面、Agent loop、CLI。"""
-import json, os, secrets, subprocess, sys
+import json
+import os
+import secrets
+import subprocess
+import sys
 import pytest
 from partpilot.auth import UserStore, init_users
 from partpilot.audit import Audit, UsageLog
@@ -48,9 +52,11 @@ def text_resp(t):
 def test_agent_tool_loop_and_conversation(tmp_path):
     calls = []
     def executor(name, args):
-        calls.append((name, args)); return {"qty": 42}
+        calls.append((name, args))
+        return {"qty": 42}
     llm = FakeLLM([tool_resp("get_inventory", {"part_no": "CAP-000001"}), text_resp("可用 42"), text_resp("承上 42")])
-    usage = UsageLog(str(tmp_path / "usage.jsonl")); audit = Audit(str(tmp_path / "audit.jsonl"))
+    usage = UsageLog(str(tmp_path / "usage.jsonl"))
+    audit = Audit(str(tmp_path / "audit.jsonl"))
     ag = Agent(llm, product_line, [{"name": "get_inventory", "description": "d", "input_schema": {"type": "object"}}], executor, str(tmp_path), audit, usage)
     r = ag.ask("庫存多少？")
     assert r["answer"] == "可用 42" and r["tool_calls"] == 1 and calls == [("get_inventory", {"part_no": "CAP-000001"})]

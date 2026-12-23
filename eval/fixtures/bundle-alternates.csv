@@ -1,0 +1,3 @@
+AltRecID,PrimaryPartNo,AltPartNo,Scope,ScopeValue,Priority,QtyRatio,Bidirectional,MixAllowed,BundleID,ApprovalStatus,ValidFrom,ValidTo,Remark
+ALT0000001,CAP-000101,CAP-000111,PARENT,SA100101,1,1,N,N,BND-9001,Approved,2026-01-01,,Evaluation fixture
+ALT0000011,RES-000101,RES-000111,PARENT,SA100101,1,1,N,N,BND-9001,Approved,2026-01-01,,Evaluation fixture
